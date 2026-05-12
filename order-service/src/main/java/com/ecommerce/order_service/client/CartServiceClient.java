@@ -7,7 +7,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 
 import java.util.UUID;
 
-@FeignClient(name = "cart-service", url = "${cart-service.url}")
+@FeignClient(name = "cart-service")
 public interface CartServiceClient {
 
     @PostMapping("/v1/cart/{userId}/checkout")

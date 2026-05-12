@@ -6,7 +6,7 @@ import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.*;
 import java.util.UUID;
 
-@FeignClient(name = "detail-service", url = "${detail-service.url}")
+@FeignClient(name = "detail-service")
 public interface DetailServiceClient {
 
     @PostMapping("/v1/details")

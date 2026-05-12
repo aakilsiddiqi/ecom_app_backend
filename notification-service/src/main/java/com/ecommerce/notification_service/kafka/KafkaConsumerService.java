@@ -4,6 +4,7 @@ import com.ecommerce.notification_service.entity.Notification;
 import com.ecommerce.notification_service.repo.NotificationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
@@ -19,8 +20,17 @@ public class KafkaConsumerService {
 
     private final NotificationRepository notificationRepository;
 
+    private void setTraceId() {
+        MDC.put("traceId", java.util.UUID.randomUUID().toString());
+    }
+
+    private void clearTraceId() {
+        MDC.remove("traceId");
+    }
+
     @KafkaListener(topics = "order.placed", groupId = "notification-group")
     public void consumeOrderPlaced(Map<String, Object> payload) {
+        setTraceId();
         try {
             log.info("Received raw event on order.placed: {}", payload);
 
@@ -55,11 +65,14 @@ public class KafkaConsumerService {
 
         } catch (Exception e) {
             log.error("Failed to process order.placed event: {}", e.getMessage(), e);
+        } finally {
+            clearTraceId();
         }
     }
 
     @KafkaListener(topics = "order.confirmed", groupId = "notification-group")
     public void consumeOrderConfirmed(Map<String, Object> payload) {
+        setTraceId();
         try {
             log.info("Received raw event on order.confirmed: {}", payload);
 
@@ -84,11 +97,14 @@ public class KafkaConsumerService {
 
         } catch (Exception e) {
             log.error("Failed to process order.confirmed event: {}", e.getMessage(), e);
+        } finally {
+            clearTraceId();
         }
     }
 
     @KafkaListener(topics = "product.updated", groupId = "notification-group")
     public void consumeProductUpdated(Map<String, Object> payload) {
+        setTraceId();
         try {
             log.info("Received raw event on product.updated: {}", payload);
 
@@ -112,11 +128,14 @@ public class KafkaConsumerService {
 
         } catch (Exception e) {
             log.error("Failed to process product.updated event: {}", e.getMessage(), e);
+        } finally {
+            clearTraceId();
         }
     }
 
     @KafkaListener(topics = "product.removed", groupId = "notification-group")
     public void consumeProductRemoved(Map<String, Object> payload) {
+        setTraceId();
         try {
             log.info("Received raw event on product.removed: {}", payload);
 
@@ -140,6 +159,8 @@ public class KafkaConsumerService {
 
         } catch (Exception e) {
             log.error("Failed to process product.removed event: {}", e.getMessage(), e);
+        } finally {
+            clearTraceId();
         }
     }
 }
