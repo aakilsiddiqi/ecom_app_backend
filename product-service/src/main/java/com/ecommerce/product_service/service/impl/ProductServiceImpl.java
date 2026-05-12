@@ -9,10 +9,11 @@ import com.ecommerce.product_service.entity.response.PriceResponse;
 import com.ecommerce.product_service.entity.response.ProductResponse;
 import com.ecommerce.product_service.entity.response.VariantResponse;
 import com.ecommerce.product_service.exceptionhandling.ProductException;
+import com.ecommerce.product_service.kafka.KafkaProducerService;
 import com.ecommerce.product_service.repo.*;
 import com.ecommerce.product_service.service.ProductService;
 
-import lombok.AllArgsConstructor;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,7 +26,7 @@ import java.util.stream.Collectors;
 
 @Service
 @Slf4j
-@AllArgsConstructor
+@RequiredArgsConstructor
 public class ProductServiceImpl implements ProductService {
 
     private final ProductRepository productRepository;
@@ -35,6 +36,7 @@ public class ProductServiceImpl implements ProductService {
     private final ProductTagRepository tagRepository;
     private final PriceServiceClient priceServiceClient;
     private final DetailServiceClient detailServiceClient;
+    private final KafkaProducerService kafkaProducerService;
 
     @Override
     @Transactional
@@ -48,15 +50,16 @@ public class ProductServiceImpl implements ProductService {
         if (productRepository.existsBySlug(slug)) {
             throw new ProductException("Product with slug already exists: " + slug);
         }
-
-
+        String productSku = request.getBrand().toUpperCase() + "-"
+                + request.getName().toUpperCase().replaceAll("\\s+", "-");
         Product product = Product.builder()
+                .sku(productSku)
                 .name(request.getName())
                 .brand(request.getBrand())
                 .slug(slug)
                 .type(request.getType())
                 .status(ProductStatus.DRAFT)
-                .categoryId(UUID.fromString(request.getCategoryId()))
+                .categoryId(request.getCategoryId())
                 .thumbnailURL(request.getThumbnailUrl())
                 .build();
 
@@ -106,56 +109,138 @@ public class ProductServiceImpl implements ProductService {
         }
 
         log.info("Product created successfully with id: {}", savedProduct.getId());
-
-        return getProductById(savedProduct.getId());
-
+        return buildProductResponse(savedProduct);
     }
 
     @Override
     public ProductResponse getProductById(UUID productId) {
-        return null;
+        log.info("Fetching product by id: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ProductException("Product not found with id: " + productId));
+        return buildProductResponse(product);
     }
 
     @Override
     public ProductResponse getProductBySlug(String slug) {
-        return null;
+        log.info("Fetching product by slug: {}", slug);
+        Product product = productRepository.findBySlug(slug)
+                .orElseThrow(() -> new ProductException("Product not found with slug: " + slug));
+        return buildProductResponse(product);
     }
 
     @Override
     public List<ProductResponse> getAllProducts() {
-        return List.of();
+        log.info("Fetching all products");
+        List<Product> products = productRepository.findAll();
+        return products.stream()
+                .map(this::buildProductResponse)
+                .collect(Collectors.toList());
     }
 
     @Override
+    @Transactional
     public ProductResponse updateProduct(UUID productId, UpdateProductRequest request) {
-        return null;
+        log.info("Updating product with id: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ProductException("Product not found with id: " + productId));
+
+        if (request.getName() != null) product.setName(request.getName());
+        if (request.getBrand() != null) product.setBrand(request.getBrand());
+        if (request.getSlug() != null && !product.getSlug().equals(request.getSlug())) {
+            if (productRepository.existsBySlug(request.getSlug())) {
+                throw new ProductException("Product with slug already exists: " + request.getSlug());
+            }
+            product.setSlug(request.getSlug());
+        }
+        if (request.getType() != null) product.setType(request.getType());
+        if (request.getCategoryId() != null) product.setCategoryId(request.getCategoryId());
+        if (request.getThumbnailUrl() != null) product.setThumbnailURL(request.getThumbnailUrl());
+
+        product = productRepository.save(product);
+
+        kafkaProducerService.publishProductUpdated(product.getId(), product.getName());
+        log.info("Product updated successfully with id: {}", productId);
+        return buildProductResponse(product);
     }
 
     @Override
+    @Transactional
     public void deleteProduct(UUID productId) {
+        log.info("Soft deleting product with id: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ProductException("Product not found with id: " + productId));
 
+        product.setStatus(ProductStatus.DELETED);
+        productRepository.save(product);
+
+        kafkaProducerService.publishProductRemoved(productId);
+        log.info("Product soft deleted and event published for id: {}", productId);
     }
 
     @Override
+    @Transactional
     public ProductResponse updateProductStatus(UUID productId, ProductStatus status) {
-        return null;
+        log.info("Updating product status to {} for id: {}", status, productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ProductException("Product not found with id: " + productId));
+
+        product.setStatus(status);
+        productRepository.save(product);
+
+        kafkaProducerService.publishProductUpdated(productId, product.getName());
+        log.info("Product status updated successfully for id: {}", productId);
+        return buildProductResponse(product);
     }
 
     @Override
+    @Transactional
     public ProductResponse addVariant(UUID productId, CreateVariantRequest request) {
-        return null;
+        log.info("Adding variant to product id: {}", productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ProductException("Product not found with id: " + productId));
+
+        processAndSaveVariant(product, request);
+
+        kafkaProducerService.publishProductUpdated(productId, product.getName());
+        return buildProductResponse(product);
     }
 
     @Override
+    @Transactional
     public ProductResponse removeVariant(UUID productId, UUID variantId) {
-        return null;
-    }
+        log.info("Removing variant id: {} from product id: {}", variantId, productId);
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ProductException("Product not found with id: " + productId));
 
+        ProductVariant variant = variantRepository.findById(variantId)
+                .orElseThrow(() -> new ProductException("Variant not found with id: " + variantId));
+
+        if (!variant.getProduct().getId().equals(productId)) {
+            throw new ProductException("Variant does not belong to the specified product");
+        }
+
+        // Delete associated price and detail via Feign Clients
+        try {
+            priceServiceClient.deletePrice(variant.getPriceServiceRef());
+        } catch (Exception e) {
+            log.warn("Failed to delete price for variant: {}", variantId);
+        }
+
+        try {
+            detailServiceClient.deleteDetail(variant.getDetailServiceRef());
+        } catch (Exception e) {
+            log.warn("Failed to delete detail for variant: {}", variantId);
+        }
+
+        variantRepository.delete(variant);
+
+        kafkaProducerService.publishProductUpdated(productId, product.getName());
+        log.info("Variant removed successfully");
+        return buildProductResponse(product);
+    }
 
     private void processAndSaveVariant(Product product, CreateVariantRequest request) {
-
-        String sku = generateSku(product.getBrand(), product.getName(),
-                request.getOptionValues());
+        String sku = generateSku(product.getBrand(), product.getName(), request.getOptionValues());
 
         // Call Price Service
         CreatePriceRequest pricePayload = new CreatePriceRequest();
@@ -187,16 +272,23 @@ public class ProductServiceImpl implements ProductService {
     }
 
     private ProductResponse buildProductResponse(Product product) {
-        List<ProductVariant> variants = variantRepository
-                .findAllByProductId(product.getId());
+        List<ProductVariant> variants = variantRepository.findAllByProductId(product.getId());
 
         List<VariantResponse> variantResponses = variants.stream()
                 .map(variant -> {
-                    // Enrich with Price and Detail service data
-                    PriceResponse price = priceServiceClient
-                            .getPrice(String.valueOf(variant.getPriceServiceRef()));
-                    DetailResponse detail = detailServiceClient
-                            .getDetail(String.valueOf(variant.getDetailServiceRef()));
+                    PriceResponse price = null;
+                    try {
+                        price = priceServiceClient.getPrice(variant.getPriceServiceRef());
+                    } catch (Exception e) {
+                        log.warn("Could not fetch price for variant {}", variant.getId());
+                    }
+
+                    DetailResponse detail = null;
+                    try {
+                        detail = detailServiceClient.getDetail(variant.getDetailServiceRef());
+                    } catch (Exception e) {
+                        log.warn("Could not fetch detail for variant {}", variant.getId());
+                    }
 
                     return VariantResponse.builder()
                             .variantId(variant.getId())
@@ -231,11 +323,9 @@ public class ProductServiceImpl implements ProductService {
                 .replaceAll("[^a-z0-9\\s-]", "")
                 .replaceAll("\\s+", "-")
                 .trim();
-        // "iPhone 17 Pro" → "iphone-17-pro"
     }
 
-    private String generateSku(String brand, String productName,
-                               Map<String, String> optionValues) {
+    private String generateSku(String brand, String productName, Map<String, String> optionValues) {
         String productCode = Arrays.stream(productName.split(" "))
                 .map(w -> w.substring(0, Math.min(2, w.length())).toUpperCase())
                 .collect(Collectors.joining());
@@ -246,5 +336,4 @@ public class ProductServiceImpl implements ProductService {
 
         return brand.toUpperCase() + "-" + productCode + "-" + options;
     }
-
 }
