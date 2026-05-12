@@ -35,7 +35,7 @@ public class Product {
     private ProductStatus status;
     @Enumerated(EnumType.STRING)
     private ProductType type;
-    private UUID categoryId;
+    private String categoryId;
     private String thumbnailURL;
     @CreationTimestamp
     private Instant createdAt;

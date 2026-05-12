@@ -50,14 +50,16 @@ public class ProductServiceImpl implements ProductService {
         if (productRepository.existsBySlug(slug)) {
             throw new ProductException("Product with slug already exists: " + slug);
         }
-
+        String productSku = request.getBrand().toUpperCase() + "-"
+                + request.getName().toUpperCase().replaceAll("\\s+", "-");
         Product product = Product.builder()
+                .sku(productSku)
                 .name(request.getName())
                 .brand(request.getBrand())
                 .slug(slug)
                 .type(request.getType())
                 .status(ProductStatus.DRAFT)
-                .categoryId(UUID.fromString(request.getCategoryId()))
+                .categoryId(request.getCategoryId())
                 .thumbnailURL(request.getThumbnailUrl())
                 .build();
 
@@ -151,7 +153,7 @@ public class ProductServiceImpl implements ProductService {
             product.setSlug(request.getSlug());
         }
         if (request.getType() != null) product.setType(request.getType());
-        if (request.getCategoryId() != null) product.setCategoryId(UUID.fromString(request.getCategoryId()));
+        if (request.getCategoryId() != null) product.setCategoryId(request.getCategoryId());
         if (request.getThumbnailUrl() != null) product.setThumbnailURL(request.getThumbnailUrl());
 
         product = productRepository.save(product);

@@ -31,12 +31,13 @@ public class KafkaConsumerService {
     @KafkaListener(topics = "order.placed", groupId = "notification-group")
     public void consumeOrderPlaced(Map<String, Object> payload) {
         setTraceId();
+        UUID orderId  = extractUUID(payload, "orderId");
+        UUID userId   = extractUUID(payload, "userId");
+        if (orderId == null || userId == null) return;
         try {
             log.info("Received raw event on order.placed: {}", payload);
 
             String eventType = payload.get("eventType").toString();
-            UUID orderId = UUID.fromString(payload.get("orderId").toString());
-            UUID userId = UUID.fromString(payload.get("userId").toString());
             String currency = payload.get("currency") != null ? payload.get("currency").toString() : "";
             BigDecimal totalAmount = payload.get("totalAmount") != null ? new BigDecimal(payload.get("totalAmount").toString()) : BigDecimal.ZERO;
 
@@ -161,6 +162,19 @@ public class KafkaConsumerService {
             log.error("Failed to process product.removed event: {}", e.getMessage(), e);
         } finally {
             clearTraceId();
+        }
+    }
+    private UUID extractUUID(Map<String, Object> payload, String key) {
+        Object raw = payload.get(key);
+        if (raw == null) {
+            log.warn("Missing '{}' in Kafka payload, skipping.", key);
+            return null;
+        }
+        try {
+            return UUID.fromString(raw.toString());
+        } catch (IllegalArgumentException e) {
+            log.error("Invalid UUID format for '{}' in Kafka payload: {}", key, raw);
+            return null;
         }
     }
 }
